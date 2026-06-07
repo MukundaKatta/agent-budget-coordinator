@@ -327,6 +327,35 @@ def test_record_rejects_negative_custom_field():
         c.record(pixels=-1)
 
 
+def test_record_is_atomic_when_a_field_is_rejected():
+    # A rejected record must not partially mutate state: no accumulator and
+    # not call_count should advance if any field is invalid.
+    c = Coordinator()
+    c.add(Constraint.custom(name="a", max_total=100, field="fa"))
+    c.add(Constraint.custom(name="b", max_total=100, field="fb"))
+    with pytest.raises(ValueError):
+        c.record(fa=10, fb=-5)
+    snap = c.snapshot()
+    assert snap.spent["a"] == 0.0
+    assert snap.spent["b"] == 0.0
+    assert snap.call_count == 0
+    # A subsequent valid record applies fully.
+    c.record(fa=10, fb=20)
+    snap = c.snapshot()
+    assert snap.spent["a"] == 10.0
+    assert snap.spent["b"] == 20.0
+    assert snap.call_count == 1
+
+
+def test_record_negative_cost_does_not_increment_call_count():
+    c = Coordinator()
+    c.add(Constraint.cost_usd(max_total=1.0))
+    with pytest.raises(ValueError):
+        c.record(cost_usd=-0.01)
+    assert c.call_count == 0
+    assert c.snapshot().spent["cost_usd"] == 0.0
+
+
 # ---------- thread safety ----------
 
 

@@ -93,9 +93,7 @@ class Constraint:
     @classmethod
     def call_count(cls, max_total: float) -> Constraint:
         """Cap on number of `record()` calls. Auto-increments per call."""
-        return cls(
-            name=_KIND_CALL_COUNT, max_total=float(max_total), kind=_KIND_CALL_COUNT
-        )
+        return cls(name=_KIND_CALL_COUNT, max_total=float(max_total), kind=_KIND_CALL_COUNT)
 
     @classmethod
     def time_seconds(cls, max_total: float) -> Constraint:
@@ -177,9 +175,7 @@ class Coordinator:
         with self._lock:
             for existing in self._constraints:
                 if existing.name == constraint.name:
-                    raise ValueError(
-                        f"constraint name '{constraint.name}' already registered"
-                    )
+                    raise ValueError(f"constraint name '{constraint.name}' already registered")
             self._constraints.append(constraint)
             # Initialize accumulator entry for sum-based constraints. Time and
             # call_count have their own counters.
@@ -205,7 +201,6 @@ class Coordinator:
         real action to enforce the caps.
         """
         with self._lock:
-            self._call_count += 1
             cost = float(fields.get("cost_usd", 0.0) or 0.0)
             tokens_total = (
                 int(fields.get("tokens", 0) or 0)
@@ -214,21 +209,29 @@ class Coordinator:
             )
             if cost < 0 or tokens_total < 0:
                 raise ValueError("record amounts must be non-negative")
+            # Validate all custom field values up front so a bad value never
+            # leaves the coordinator partially mutated. record() is atomic:
+            # either every accumulator (and call_count) advances, or none do.
+            custom_increments: list[tuple[str, float]] = []
+            for c in self._constraints:
+                if c.kind != _KIND_CUSTOM:
+                    continue
+                val = fields.get(c.field)
+                if val is None:
+                    continue
+                fv = float(val)
+                if fv < 0:
+                    raise ValueError(f"record field '{c.field}' must be non-negative")
+                custom_increments.append((c.name, fv))
+            # All inputs validated; apply mutations.
+            self._call_count += 1
             for c in self._constraints:
                 if c.kind == _KIND_COST and cost:
                     self._spent[c.name] += cost
                 elif c.kind == _KIND_TOKENS and tokens_total:
                     self._spent[c.name] += tokens_total
-                elif c.kind == _KIND_CUSTOM:
-                    val = fields.get(c.field)
-                    if val is None:
-                        continue
-                    fv = float(val)
-                    if fv < 0:
-                        raise ValueError(
-                            f"record field '{c.field}' must be non-negative"
-                        )
-                    self._spent[c.name] += fv
+            for name, fv in custom_increments:
+                self._spent[name] += fv
 
     # ---- enforcement ----
 
